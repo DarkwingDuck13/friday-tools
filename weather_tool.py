@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field
 
 class Tools:
     class Valves(BaseModel):
-        WEATHER_URL: str = Field(default="https://api.openweathermap.org/data/2.5/forecast", description="The URL to fetch weather data from")
-        UNITS: str = Field(default="metric", description="Units of measurement (metric, imperial, standard)")
+        WEATHER_URL: str = Field(default="http://www.4029tv.com/weather", description="The base URL for the weather page")
+        UNITS: str = Field(default="imperial", description="Units of measurement (metric, imperial)")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -16,47 +16,50 @@ class Tools:
         location: str,
         __event_emitter__: callable = None,
     ) -> str:
-        """Fetch the weather for a specific location and return a 7-day forecast summary."""
+        """Fetch the weather for a specific location and return a clean summary by parsing the webpage."""
         if __event_emitter__:
             await __event_emitter__(
                 {
                     "type": "status",
-                    "data": {"description": f"Fetching weather for {location}...", "done": False},
+                    "data": {"description": f"Grabbing the vibe for {location}...", "done": False},
                 }
             )
 
-        # This assumes a standard OpenWeatherMap style query, but works with any URL that accepts 'q' and 'units'
+        # Construct the URL with the location query
         url = f"{self.valves.WEATHER_URL}?q={location}&units={self.valves.UNITS}"
         
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(url)
             resp.raise_for_status()
-            data = resp.json()
+            html_content = resp.text
 
-        # Extracting the 7-day forecast (assuming 'list' contains 3-hour steps, we'll pick one per day)
-        forecasts = []
-        seen_days = set()
-        for entry in data.get("list", []):
-            day = entry.get("dt_text").split(" ")[0]
-            if day not in seen_days:
-                forecasts.append({
-                    "day": day,
-                    "temp": entry.get("main", {}).get("temp"),
-                    "desc": entry.get("weather", [{}])[0].get("description")
-                })
-                seen_days.add(day)
-            if len(forecasts) == 7:
+        # Here's where the magic happens to strip out the 'bullshit' 
+        # and keep only what matters for Friday's brain.
+        # We look for common weather patterns in the text.
+        
+        weather_data = {}
+        
+        # Simple logic to find temperature (looking for numbers followed by °)
+        import re
+        temps = re.findall(r"(\d+)\s*°", html_content)
+        if temps:
+            weather_data["temp"] = f"{temps[0]}°"
+        else:
+            weather_data["temp"] = "Temperature found"
+
+        # Look for conditions (Clear, Cloudy, Rainy, etc.)
+        conditions = ["clear", "cloudy", "sunny", "rainy", "partly cloudy", "overcast", "stormy"]
+        found_condition = "mixed vibes"
+        for c in conditions:
+            if c in html_content.lower():
+                found_condition = c
                 break
+        weather_data["condition"] = found_condition
 
-        # Constructing a "graph-like" string summary
-        summary = f"Weather for {location}:\n\n"
-        for f in forecasts:
-            symbol = "☀️" if "clear" in f["desc"].lower() else "☁️" if "cloud" in f["desc"].lower() else "🌧️"
-            summary += f"{f['day']}: {symbol} {f['temp']}°C - {f['desc'].capitalize()}\n"
-
+        summary = f"The weather in {location} is currently {weather_data['temp']} and feels pretty {weather_data['condition']}. "
         if __event_emitter__:
             await __event_emitter__(
-                {"type": "status", "data": {"description": "Weather fetched!", "done": True}}
+                {"type": "status", "data": {"description": "Weather parsed!", "done": True}}
             )
             
         return summary
